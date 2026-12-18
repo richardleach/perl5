@@ -107,6 +107,15 @@ implemented in XS for better performance.
 
 =item *
 
+A pattern can now reject a string quickly when the string lacks text that
+every alternative of an alternation has at the same offset, even where that
+text is only part of a literal or the alternatives are compiled into a trie.
+For example, C</a\dneedle|b\wneedle/>, C</foo123bar|baz123quux/> and
+C</acde|bcde/> no longer try each place where an alternative could start in
+a string that doesn't contain C<needle>, C<123> or C<cde>.  [GH #25294]
+
+=item *
+
 XXX
 
 =item *

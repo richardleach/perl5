@@ -1651,6 +1651,11 @@ struct reg_trie_data_ {
     STRLEN          maxlen;          /* maximum length of words in trie - build/opt only? */
     U32             prefixlen_octets; /* octets in common prefix */
     U32             prefixlen_chars; /* source codepoints in common prefix */
+    U32             *fixed_cp;       /* optional array of fixed_len code points,
+                                        the one every word has at each offset
+                                        after the common prefix, else
+                                        SCAN_FIXED_MAP_UNKNOWN.  For study. */
+    U32             fixed_len;
     U32             statecount;      /* Build only - number of states in the states array 
                                         (including the unused zero state) */
     U32             wordcount;       /* Build only */

@@ -668,6 +668,60 @@ Perl_make_trie(pTHX_ RExC_state_t *pRExC_state, regnode *startbranch,
      * them. */
     regnode * const jump_base = convert;
 
+    /* The words may all have the same characters at the same offsets, as do
+     * /foo123bar|baz123quux/.  Such a string must be in any match, which is
+     * of interest to study_chunk() when it studies the trie again.  The words
+     * will have been overwritten by then, so note which characters of the
+     * first word all the words have in common now.  What part of that is
+     * wanted depends on the common prefix, which isn't yet known. */
+    U32 fixed_cp[255];          /* Indexed by character of the first word */
+    U32 fixed_len = 0;          /* Characters in the shortest word, or 0 */
+    if (flags == EXACT) {
+        for ( cur = first ; cur < last ; cur = regnext( cur ) ) {
+            const regnode *noper = REGNODE_AFTER( cur );
+
+            /* Find the word in the same way as the loop below */
+            if (OP(noper) == NOTHING) {
+                const regnode * const noper_next = regnext(noper);
+                if (noper_next < tail)
+                    noper = noper_next;
+            }
+
+            /* The characters are as study_chunk() would have counted them in
+             * an ordinary EXACT node */
+            if (   noper >= tail
+                || (   TRIE_TYPE(OP(noper)) != EXACT
+                    && ! ANY_EXACT_NF(OP(noper)))
+                || cBOOL(TRIE_SOURCE_UTF8(noper)) != cBOOL(UTF))
+            {
+                fixed_len = 0;
+                break;
+            }
+
+            const U8 *s = (U8 *) STRING(noper);
+            const U8 * const e = s + STR_LEN(noper);
+            U32 chars = 0;
+
+            for ( ; s < e && (cur == first || chars < fixed_len); chars++) {
+                STRLEN cp_len = 1;
+                const UV cp = UTF ? valid_utf8_to_uv(s, &cp_len) : *s;
+
+                assert(chars < C_ARRAY_LENGTH(fixed_cp));
+                if (cur == first)
+                    fixed_cp[chars] = cp < SCAN_FIXED_MAP_UNKNOWN
+                                      ? (U32) cp
+                                      : SCAN_FIXED_MAP_UNKNOWN;
+                else if (fixed_cp[chars] != cp)
+                    fixed_cp[chars] = SCAN_FIXED_MAP_UNKNOWN;
+                s += cp_len;
+            }
+            if (cur == first || chars < fixed_len)
+                fixed_len = chars;
+            if (! fixed_len)
+                break;
+        }
+    }
+
     /* State zero is reserved as the sentinel; state one is the root, and
      * next_alloc always names the next state to allocate. */
     /* The list compiler performs source analysis and transition-list
@@ -1754,6 +1808,28 @@ Perl_make_trie(pTHX_ RExC_state_t *pRExC_state, regnode *startbranch,
         Safefree(prev_states);
     }
 
+
+    /* Keep what the words have in common after the prefix, if anything */
+    if (fixed_len > trie->prefixlen_chars) {
+        const U32 lo = trie->prefixlen_chars;
+        U32 i;
+
+        for (i = lo; i < fixed_len; i++) {
+            if (fixed_cp[i] != SCAN_FIXED_MAP_UNKNOWN)
+                break;
+        }
+        if (i < fixed_len) {
+            trie->fixed_len = fixed_len - lo;
+            trie->fixed_cp = (U32 *) PerlMemShared_malloc(
+                                       trie->fixed_len * sizeof(U32));
+            Copy(fixed_cp + lo, trie->fixed_cp, trie->fixed_len, U32);
+            DEBUG_TRIE_COMPILE_r({
+                re_indentf("Trie fixed characters: %" UVuf
+                           " offsets after prefix\n",
+                           depth+1, (UV) trie->fixed_len);
+            });
+        }
+    }
 
     /* and now dump out the compressed format */
     DEBUG_TRIE_COMPILE_r(dump_trie(trie, depth+1));

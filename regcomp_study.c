@@ -325,6 +325,135 @@ Perl_scan_commit(pTHX_ const RExC_state_t *pRExC_state, scan_data_t *data,
     DEBUG_STUDYDATA("commit", data, 0, is_inf, -1, -1, -1);
 }
 
+/* Return 'n' empty maps of the literal characters at fixed offsets, freed at
+ * the end of compilation */
+static scan_fixed_map_t *
+S_fixed_map_new(pTHX_ const U32 n)
+{
+    PERL_ARGS_ASSERT_FIXED_MAP_NEW;
+
+    scan_fixed_map_t *map;
+
+    Newxz(map, n, scan_fixed_map_t);
+    SAVEFREEPV(map);
+    return map;
+}
+
+/* Note the characters in s .. e-1 as being at offset 'pos' onwards, those
+ * not yet noted being unknown */
+static void
+S_fixed_map_write(scan_fixed_map_t *map, SSize_t pos, const U8 *s,
+                  const U8 * const e, const bool utf8)
+{
+    PERL_ARGS_ASSERT_FIXED_MAP_WRITE;
+
+    pos += map->base;
+    for ( ; s < e && pos < SCAN_FIXED_MAP_MAX; pos++) {
+        STRLEN len = 1;
+        const UV cp = utf8 ? valid_utf8_to_uv(s, &len) : *s;
+
+        while (map->len < (U32) pos)
+            map->cp[map->len++] = SCAN_FIXED_MAP_UNKNOWN;
+        map->cp[pos] = cp < SCAN_FIXED_MAP_UNKNOWN
+                       ? (U32) cp
+                       : SCAN_FIXED_MAP_UNKNOWN;
+        if (map->len == (U32) pos)
+            map->len++;
+        s += len;
+    }
+}
+
+/* Forget whatever in acc from offset 'from' onwards that cur doesn't agree
+ * with.  Offsets before 'from' are left alone. */
+static void
+S_fixed_map_and(scan_fixed_map_t *acc, const scan_fixed_map_t *cur,
+                const U32 from)
+{
+    PERL_ARGS_ASSERT_FIXED_MAP_AND;
+
+    U32 len = MIN(acc->len, cur->len);
+    if (len < from)
+        len = from;
+    for (U32 i = from; i < len; i++) {
+        if (acc->cp[i] != cur->cp[i])
+            acc->cp[i] = SCAN_FIXED_MAP_UNKNOWN;
+    }
+    acc->len = len;
+}
+
+/* The longest run of known characters in map, if long enough, is a string
+ * that must appear at its offset from data->pos_min.  It becomes the current
+ * substring in data.  If it is at the end of every alternative, which then
+ * all have the same 'width', it is left open so that what follows can extend
+ * it; otherwise it is committed.  Call this straight after the scan_commit()
+ * at the start of an alternation, before data->pos_min and friends have been
+ * moved past it. */
+static void
+S_fixed_map_use(pTHX_ const RExC_state_t *pRExC_state, scan_data_t *data,
+                SSize_t *minlenp, const scan_fixed_map_t *map,
+                const int is_inf, const SSize_t width, const U32 depth)
+{
+    PERL_ARGS_ASSERT_FIXED_MAP_USE;
+
+    U32 best = 0, best_len = 0;
+    DECLARE_AND_GET_RE_DEBUG_FLAGS;
+#ifndef DEBUGGING
+    PERL_UNUSED_ARG(depth);
+#endif
+
+    for (U32 i = 0; i < map->len; ) {
+        U32 j = i;
+        while (j < map->len && map->cp[j] != SCAN_FIXED_MAP_UNKNOWN)
+            j++;
+        if (j - i > best_len) {
+            best = i;
+            best_len = j - i;
+        }
+        i = j + 1;
+    }
+    if (best_len < SCAN_FIXED_RUN_MIN)
+        return;
+
+    assert(data->last_end == -1 && SvCUR(data->last_found) == 0);
+    for (U32 i = best; i < best + best_len; i++) {
+        if (UTF) {
+            U8 buf[UTF8_MAXBYTES + 1];
+            sv_catpvn(data->last_found, (char *) buf,
+                      uv_to_utf8(buf, map->cp[i]) - buf);
+        }
+        else {
+            const char c = (char) map->cp[i];
+            sv_catpvn(data->last_found, &c, 1);
+        }
+    }
+    if (UTF)
+        SvUTF8_on(data->last_found);
+    {
+        SV * const sv = data->last_found;
+        MAGIC * const mg = SvUTF8(sv) && SvMAGICAL(sv) ?
+            mg_find(sv, PERL_MAGIC_utf8) : NULL;
+        if (mg && mg->mg_len >= 0)
+            mg->mg_len += best_len;
+    }
+    data->last_start_min = data->pos_min + best;
+    data->last_start_max =
+        is_inf ? OPTIMIZE_INFTY
+        : (data->pos_delta > OPTIMIZE_INFTY - data->last_start_min)
+            ? OPTIMIZE_INFTY : data->last_start_min + data->pos_delta;
+    data->flags &= ~SF_BEFORE_EOL;
+
+    DEBUG_OPTIMISE_r({
+        re_indentf("Fixed run of %" UVuf " at %" UVuf "%s\n", depth,
+            (UV) best_len, (UV) best,
+            width >= 0 && best + best_len == (U32) width ? " (open)" : "");
+    });
+
+    if (width >= 0 && best + best_len == (U32) width)
+        data->last_end = data->pos_min + width;
+    else
+        scan_commit(pRExC_state, data, minlenp, is_inf);
+}
+
 /* An SSC is just a regnode_charclass_posix with an extra field: the inversion
  * list that describes which code points it matches */
 
@@ -1592,6 +1721,12 @@ Perl_study_chunk(pTHX_
      * and start class we have extracted from the string */
     scan_data_t data_fake; /* temp var used for recursing in some cases */
 
+    /* Where to note the literal characters at fixed offsets from the start of
+     * this chunk.  It is taken out of data, so that the chunks studied on
+     * behalf of this one, whose offsets start from zero again, don't write to
+     * it. */
+    scan_fixed_map_t * const fixed_map = data ? data->fixed_map : NULL;
+
     SV *re_trie_maxbuff = NULL; /* temp var used to hold whether we can do
                                    trie optimizations */
 
@@ -1601,6 +1736,8 @@ Perl_study_chunk(pTHX_
 
     RExC_study_started = 1;
 
+    if (data)
+        data->fixed_map = NULL;
     Zero(&data_fake, 1, scan_data_t);
 
     if ( depth == 0 ) {
@@ -1802,10 +1939,17 @@ Perl_study_chunk(pTHX_
                 SSize_t max1 = 0, min1 = OPTIMIZE_INFTY, num = 0;
                 regnode_ssc accum;
                 regnode * const startbranch = scan;
+                const int was_inf = is_inf;
+                /* [0] is what the alternatives so far agree on, [1] is for
+                 * the one being studied */
+                scan_fixed_map_t *fixed = NULL;
 
                 if (flags & SCF_DO_SUBSTR) {
                     /* Cannot merge strings after this. */
                     scan_commit(pRExC_state, data, minlenp, is_inf);
+                    if (code != IFTHEN
+                        && !(RExC_seen & SCAN_FIXED_MAP_UNSAFE_SEEN))
+                        fixed = fixed_map_new(2);
                 }
 
                 if (flags & SCF_DO_STCLASS)
@@ -1832,6 +1976,10 @@ Perl_study_chunk(pTHX_
                     }
 
                     data_fake.pos_delta = delta;
+                    if (fixed) {
+                        fixed[num > 1].len = 0;
+                        data_fake.fixed_map = &fixed[num > 1];
+                    }
                     next = regnext(scan);
 
                     scan = REGNODE_AFTER_opcode(scan, code);
@@ -1848,6 +1996,8 @@ Perl_study_chunk(pTHX_
                                       &deltanext, next, &data_fake, stopparen,
                                       recursed_depth, NULL, f, depth+1,
                                       mutate_ok);
+                    if (fixed && num > 1)
+                        fixed_map_and(&fixed[0], &fixed[1], 0);
 
                     if (min1 > minnext)
                         min1 = minnext;
@@ -1909,6 +2059,16 @@ Perl_study_chunk(pTHX_
                 if (code == IFTHEN && num < 2) /* Empty ELSE branch */
                     min1 = 0;
                 if (flags & SCF_DO_SUBSTR) {
+                    /* What every alternative has at the same offset must be
+                     * in any match */
+                    if (fixed
+                        && !(data->flags & (SF_HAS_VERB|SF_HAS_EVAL
+                                            |SCF_SEEN_ACCEPT))
+                        && !(RExC_seen & SCAN_FIXED_MAP_UNSAFE_SEEN))
+                        fixed_map_use(pRExC_state, data, minlenp, &fixed[0],
+                                      was_inf,
+                                      max1 == min1 && !is_inf ? min1 : -1,
+                                      depth);
                     data->pos_min += min1;
                     if (data->pos_delta >= OPTIMIZE_INFTY - (max1 - min1))
                         data->pos_delta = OPTIMIZE_INFTY;
@@ -2470,6 +2630,11 @@ Perl_study_chunk(pTHX_
                 uc = *((U8*)STRING(scan));
                 charlen = bytelen;
             }
+            /* An unbounded quantifier may so far have set only
+             * chunk_is_inf */
+            if (fixed_map && delta == 0 && ! chunk_is_inf)
+                fixed_map_write(fixed_map, min, (U8 *) STRING(scan),
+                                (U8 *) STRING(scan) + bytelen, cBOOL(UTF));
             min += charlen;
             if (flags & SCF_DO_SUBSTR) { /* Update longest substr. */
                 /* The code below prefers earlier match for fixed
@@ -3728,10 +3893,43 @@ Perl_study_chunk(pTHX_
             reg_trie_data *trie = (reg_trie_data*)RExC_rxi->data->data[ TRIE_DATA_SLOT(scan) ];
             SSize_t max1 = 0, min1 = OPTIMIZE_INFTY;
             regnode_ssc accum;
+            const int was_inf = is_inf;
+            /* As for BRANCH: [0] is what the words agree on, which
+             * make_trie() recorded, followed by what their continuations
+             * agree on; [1] is for the continuation being studied */
+            scan_fixed_map_t *fixed = NULL;
+            /* Whether each word's continuation starts at a known offset.  An
+             * unfolded word matches as many characters as it has.  A folded
+             * one could match a different number, but then minlen and maxlen
+             * differ, so require them to be the same.  The folds of /l
+             * aren't known until run time, and those of /d depend on the
+             * target. */
+            bool fixed_continuations = FALSE;
+            U32 fixed_from = 0;     /* Where the continuations start to
+                                       matter */
 
             if (flags & SCF_DO_SUBSTR) { /* XXXX Add !SUSPEND? */
                 /* Cannot merge strings after this. */
                 scan_commit(pRExC_state, data, minlenp, is_inf);
+                if (!(RExC_seen & SCAN_FIXED_MAP_UNSAFE_SEEN)
+                    && (trie->fixed_len || trie->jump))
+                {
+                    fixed = fixed_map_new(2);
+                    if (trie->fixed_len) {
+                        Copy(trie->fixed_cp, fixed[0].cp, trie->fixed_len,
+                             U32);
+                        fixed[0].len = trie->fixed_len;
+                    }
+                    if (   trie->jump
+                        && (   ! TRIE_IS_FOLDED(trie)
+                            || (   trie->minlen == trie->maxlen
+                                && TRIE_LITERAL_TYPE(trie_node) != EXACTFLU8
+                                && TRIE_LITERAL_TYPE(trie_node) != EXACTF)))
+                    {
+                        fixed_continuations = TRUE;
+                        fixed_from = fixed[0].len;
+                    }
+                }
             }
             if (flags & SCF_DO_STCLASS)
                 ssc_init_zero(pRExC_state, &accum);
@@ -3768,6 +3966,20 @@ Perl_study_chunk(pTHX_
                         f |= SCF_DO_STCLASS_AND;
                     }
 
+                    if (fixed_continuations) {
+                        /* The word's own characters past those recorded
+                         * are taken to be unknown */
+                        scan_fixed_map_t * const m = &fixed[word > 1];
+                        assert(trie->wordinfo[word].len
+                               >= trie->prefixlen_chars);
+                        if (word > 1)
+                            m->len = 0;
+                        m->base = TRIE_IS_FOLDED(trie)
+                                  ? trie->minlen
+                                  : trie->wordinfo[word].len
+                                    - trie->prefixlen_chars;
+                        data_fake.fixed_map = m;
+                    }
                     if (trie->jump[word]) {
                         if (!nextbranch)
                             nextbranch = TRIE_JUMP_FIRST_UNABSORBED_BRANCH(
@@ -3783,16 +3995,33 @@ Perl_study_chunk(pTHX_
                             stopparen, recursed_depth, NULL, f, depth+1,
                             mutate_ok);
                     }
+                    if (fixed_continuations && word > 1)
+                        fixed_map_and(&fixed[0], &fixed[1], fixed_from);
                     if (nextbranch && REGNODE_TYPE(OP(nextbranch))==BRANCH)
                         nextbranch = regnext((regnode*)nextbranch);
 
-                    if (min1 > (SSize_t)(minnext + trie->minlen))
-                        min1 = minnext + trie->minlen;
-                    if (deltanext == OPTIMIZE_INFTY) {
-                        is_inf = chunk_is_inf = 1;
-                        max1 = OPTIMIZE_INFTY;
-                    } else if (max1 < (SSize_t)(minnext + deltanext + trie->maxlen))
-                        max1 = minnext + deltanext + trie->maxlen;
+                    /* An unfolded word matches exactly its own length, so
+                     * pair that with its continuation's.  Using the shortest
+                     * and longest of all the words instead would be looser
+                     * than study_chunk()'s idea of where the continuation's
+                     * literals are. */
+                    {
+                        const SSize_t wordmin = TRIE_IS_FOLDED(trie)
+                            ? (SSize_t) trie->minlen
+                            : (SSize_t) (trie->wordinfo[word].len
+                                         - trie->prefixlen_chars);
+                        const SSize_t wordmax = TRIE_IS_FOLDED(trie)
+                            ? (SSize_t) trie->maxlen
+                            : wordmin;
+
+                        if (min1 > minnext + wordmin)
+                            min1 = minnext + wordmin;
+                        if (deltanext == OPTIMIZE_INFTY) {
+                            is_inf = chunk_is_inf = 1;
+                            max1 = OPTIMIZE_INFTY;
+                        } else if (max1 < minnext + deltanext + wordmax)
+                            max1 = minnext + deltanext + wordmax;
+                    }
 
                     if (data_fake.flags & (SF_HAS_PAR|SF_IN_PAR))
                         pars++;
@@ -3812,6 +4041,14 @@ Perl_study_chunk(pTHX_
                 DEBUG_STUDYDATA("after JUMPTRIE", data, depth, is_inf, min, stopmin, delta);
             }
             if (flags & SCF_DO_SUBSTR) {
+                if (fixed
+                    && !(data->flags & (SF_HAS_VERB|SF_HAS_EVAL
+                                        |SCF_SEEN_ACCEPT))
+                    && !(RExC_seen & SCAN_FIXED_MAP_UNSAFE_SEEN))
+                    fixed_map_use(pRExC_state, data, minlenp, &fixed[0],
+                                  was_inf,
+                                  max1 == min1 && !is_inf ? min1 : -1,
+                                  depth);
                 data->pos_min += min1;
                 data->pos_delta += max1 - min1;
                 if (max1 != min1 || is_inf)

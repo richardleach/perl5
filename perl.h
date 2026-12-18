@@ -4922,6 +4922,7 @@ typedef struct regnode_ssc regnode_ssc;
 typedef struct RExC_state_t RExC_state_t;
 struct reg_trie_data_;
 typedef struct scan_data_t scan_data_t;
+typedef struct scan_fixed_map_t scan_fixed_map_t;
 
 #endif
 

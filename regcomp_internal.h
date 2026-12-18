@@ -695,6 +695,34 @@ struct scan_data_t {
                                  pointer - the op may have been optimized
                                  away */
     regnode_ssc *start_class;
+    scan_fixed_map_t *fixed_map; /* If not NULL, where to note the literal
+                                    characters found at fixed offsets */
+};
+
+/* The characters that are known to be at each fixed offset from the start of
+ * an alternative.  Studying each alternative of an alternation fills one in,
+ * and what all of them agree on is a string that every match contains at a
+ * known position.  An alternation's map is only built where its substrings
+ * are of interest, that is with SCF_DO_SUBSTR, and only up to
+ * SCAN_FIXED_MAP_MAX characters. */
+#define SCAN_FIXED_MAP_MAX     512
+#define SCAN_FIXED_MAP_UNKNOWN ((U32) -1)
+
+/* A shorter run of agreed characters isn't worth having as a substring: a
+ * common one would just replace a start class that is likely to be more
+ * selective. */
+#define SCAN_FIXED_RUN_MIN     2
+
+/* Things that make a run of characters unsafe to use, because study's idea of
+ * where a match starts may then be wrong */
+#define SCAN_FIXED_MAP_UNSAFE_SEEN                                             \
+    (REG_PESSIMIZE_SEEN|REG_RECURSE_SEEN|REG_VERBARG_SEEN                      \
+     |REG_UNFOLDED_MULTI_SEEN)
+
+struct scan_fixed_map_t {
+    U32 base;   /* Added to the offset of each character written */
+    U32 len;    /* cp[0 .. len-1] are valid */
+    U32 cp[SCAN_FIXED_MAP_MAX]; /* The code point, or SCAN_FIXED_MAP_UNKNOWN */
 };
 
 /*
@@ -707,7 +735,7 @@ static const scan_data_t zero_scan_data = {
         { NULL, 0, 0, 0, 0, 0 },
         { NULL, 0, 0, 0, 0, 0 },
     },
-    0, NULL, NULL, NULL
+    0, NULL, NULL, NULL, NULL
 };
 
 

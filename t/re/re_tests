@@ -2648,6 +2648,40 @@ ab(?:c(*ACCEPT)|defg)(?:\d\d(*ACCEPT)|xy)zzzzzz	ab	n	-	-	-	too short for either 
 /^.*bar\s+long_string/m	\x{100}\nfoo long_string\nbar long_string	y	$-[0]	18
 /^(?{})a.*long_string/m	a\nb long_string\na long_string	y	$&	a long_string
 
+# GH #25294. A common literal has to occur at the same character offset.
+(?:a\dneedle|b\wneedle)	!bQneedle	y	$&	bQneedle	-	second branch supplies the match
+(?:a\dneedle|b\wneedle)	a1thread	n	-	-	-	missing literal
+(?:a\dneedle|b\wneedle)	x1needle	n	-	-	-	literal without a matching prefix
+(?:a\dneedle|bb\wneedle)	bbQneedle	y	$&	bbQneedle	-	different prefix widths
+(?:a\dneedle|b\wneedle|c)	c	y	$&	c	-	trie word with no continuation
+(?:a\dneedle|b\w(?i:needle))	bQNEEDLE	y	$&	bQNEEDLE	-	folded suffix
+(?:a\dneedle|b.(*ACCEPT)needle)	bQ	y	$&	bQ	-	early acceptance
+(?:a\dneedle|b\wneedle)?z	z	y	$&	z	-	optional alternatives
+(?:a.\x{100}tail|b.\x{100}tail)	\x{100}b\x{101}\x{100}tail	y	$-[0]:$+[0]	1:8	-	character offsets in a wide string
+foo123bar|baz123quux	xbaz123quuxx	y	$&	baz123quux	-	string at the same offset in every alternative
+foo123bar|baz123quux	foo123quux	n	-	-	-	string at the same offset in every alternative
+foo123bar|baz123quux	foo12bar123	n	-	-	-	string at the same offset in every alternative
+\d+(?:foXYbar|baXYqux)	XY12baXYquxXY	y	$&	12baXYqux	-	string at the same offset in every alternative
+\d+(?:foXYbar|baXYqux)	12foXYqux	n	-	-	-	string at the same offset in every alternative
+fooXY\d|barXY\w	fooXYabarXY_	y	$&	barXY_	-	string at the same offset in every alternative
+fooXY\d|barXY\w	fooXYa barXY	n	-	-	-	string at the same offset in every alternative
+a\x{100}XY|\x{101}bXYz	XY\x{101}bXYz	y	$-[0]:$+[0]	2:7	-	string at the same offset in every alternative
+a\xe9XY|\xe9bXYz	\x{100}a\xe9XY	y	$-[0]:$+[0]	1:5	-	string at the same offset in every alternative
+(?:fooXY|barXY)+\d	fooXYbarXY1	y	$&	fooXYbarXY1	-	string at the same offset in every alternative
+a\dxneedle|bb\wneedle	bb_needle	y	$&	bb_needle	-	string at the same offset in every alternative
+a\dxneedle|bb\wneedle	a1needlebb	n	-	-	-	string at the same offset in every alternative
+(?:a\dneed|b\wneed)le	needle b_needle	y	$&	b_needle	-	string at the same offset in every alternative
+(?:a\dneed|b\wneed)le	a1need b_needl	n	-	-	-	string at the same offset in every alternative
+(?:a\dneedle|b\wneedle)$	b_needle a1needle	y	$&	a1needle	-	string at the same offset in every alternative
+(?:a\dneedle|b\wneedle)$	a1needle b_needlex	n	-	-	-	string at the same offset in every alternative
+(?:a\d(needle)|b\w(needle))	b_needle	y	$2	needle	-	string at the same offset in every alternative
+(?i:ab)\dneedle|(?i:cd)\wneedle	Ab1needle	y	$&	Ab1needle	-	string at the same offset in every alternative
+(?i:ab)\dneedle|(?i:cd)\wneedle	cD_NEEDLE cD_needle	y	$&	cD_needle	-	string at the same offset in every alternative
+(?:abXY|cdXY)Z	abXYcdXYZ	y	$&	cdXYZ	-	string at the same offset in every alternative
+(?:abXY|cdXY)Z	abXYcdXY	n	-	-	-	string at the same offset in every alternative
+^pod/perltoc.pod$|\bperl\d+delta\.pod\b	pod/perl5004delta.pod	y	$&	perl5004delta.pod	-	nothing after an unbounded quantifier is at a fixed offset
+a\d+cdef|xycdef	a77cdef	y	$&	a77cdef	-	nothing after an unbounded quantifier is at a fixed offset
+
 # Keep these lines at the end of the file
 # pat	string	y/n/etc	expr	expected-expr	skip-reason	comment
 # vim: softtabstop=0 noexpandtab

@@ -6135,6 +6135,23 @@ ETi	|void	|invlist_set_previous_index				\
 ETi	|void	|invlist_trim	|NN SV *invlist
 #endif /* defined(PERL_IN_REGCOMP_INVLIST_C) && !defined(PERL_EXT_RE_BUILD) */
 #if defined(PERL_IN_REGCOMP_STUDY_C)
+EST	|void	|fixed_map_and	|NN scan_fixed_map_t *acc		\
+				|NN const scan_fixed_map_t *cur 	\
+				|const U32 from
+ES	|scan_fixed_map_t *|fixed_map_new				\
+				|const U32 n
+ES	|void	|fixed_map_use	|NN const RExC_state_t *pRExC_state	\
+				|NN scan_data_t *data			\
+				|NN SSize_t *minlenp			\
+				|NN const scan_fixed_map_t *map 	\
+				|const int is_inf			\
+				|const SSize_t width			\
+				|const U32 depth
+EST	|void	|fixed_map_write|NN scan_fixed_map_t *map		\
+				|SSize_t pos				\
+				|NN const U8 *s 			\
+				|NN const U8 * const e			\
+				|const bool utf8
 ES	|SV *	|get_ANYOF_cp_list_for_ssc					\
 				|NN const RExC_state_t *pRExC_state		\
 				|NN const regnode_charclass * const node

@@ -2184,6 +2184,10 @@
 #   endif /*  defined(PERL_IN_REGCOMP_INVLIST_C) &&
              !defined(PERL_EXT_RE_BUILD) */
 #   if defined(PERL_IN_REGCOMP_STUDY_C)
+#     define fixed_map_and                      S_fixed_map_and
+#     define fixed_map_new(a)                   S_fixed_map_new(aTHX_ a)
+#     define fixed_map_use(a,b,c,d,e,f,g)       S_fixed_map_use(aTHX_ a,b,c,d,e,f,g)
+#     define fixed_map_write                    S_fixed_map_write
 #     define get_ANYOF_cp_list_for_ssc(a,b)     S_get_ANYOF_cp_list_for_ssc(aTHX_ a,b)
 #     define make_exactf_invlist(a,b)           S_make_exactf_invlist(aTHX_ a,b)
 #     define rck_elide_nothing(a)               S_rck_elide_nothing(aTHX_ a)

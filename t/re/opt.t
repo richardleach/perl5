@@ -229,6 +229,74 @@ while (<DATA>) {
 
     skip($skip, $test) if $skip;
 }
+
+# GH #25294. Use separate qr ops so the second compilation can't reuse
+# the first one's cached regexp when only the trie limit changes.
+for my $case (
+    [ q{(?:a\dneedle|b\wneedle)},          'needle', 2 ],
+    [ q{a\dneedle|b\wneedle},              'needle', 2 ],
+    [ q{x(?:a\dneedle|b\wneedle)z},        'needlez', 3 ],
+    [ q{longprefix(?:a\dneedle|b\wneedle)}, 'longprefix', 0 ],
+    [ q{(?:a\dneedle|b\wneedle)longsuffix}, 'needlelongsuffix', 2 ],
+    [ q{(?:a\dneedle|b\wneedle|c.needle)}, 'needle', 2 ],
+    [ q{(?:a\dneedle|b\wneedle|c.thread)}, undef ],
+    [ q{(?:a\dneedle|b\w+)},              undef ],
+    [ q{(?:a\dneedle|b..needle)},          undef ],
+    [ q{(?:a\dneedle|bb\wneedle)},         undef ],
+    [ q{(?:a\dneedle|b\wneedle)?},         undef ],
+    [ q{(?:a\dneedle|b\wneedle|c)},        undef ],
+    [ q{(?:a\dneedle|b\w(?i:needle))},     undef ],
+    [ q{(?:a\dneedle|b\wneedle|)},         undef ],
+    [ q{(?:a\dneedle|b.(*ACCEPT)needle)},  undef ],
+    [ q{(?:a\dneedle|b.(*COMMIT)needle)},  undef ],
+    # The characters every alternative has at the same offset need not be
+    # whole literals, at the end of alternatives, or alternatives of the same
+    # width
+    [ q{a\dxneedle|bb\wneedle},             'needle', 3 ],
+    [ q{(?:a\dneed|b\wneed)le},              'needle', 2 ],
+    [ q{(?:a\d(needle)|b\w(needle))},        'needle', 2 ],
+    [ q{fooXY\dneedle|barXY\wneedle},        'needle', 6 ],
+    [ q{(?i:ab)\dneedle|(?i:cd)\wneedle},    'needle', 3 ],
+    [ q{(?:a\dneedle|b\wneedle)+},           'needle', 2 ],
+    [ q{foo123bar|baz123quux},               '123', 3 ],
+    [ q{fooXY\d|barXY\w},                    'XY', 3 ],
+    [ q{abxcd|efgcd},                        'cd', 3 ],
+    [ q{(?:xcd|ycd)z},                       'cdz', 1 ],
+    # Nothing after an unbounded quantifier is at a fixed offset
+    [ q{^pod/perltoc.pod$|\bperl\d+delta\.pod\b}, undef ],
+    [ q{a\d+cdef|xycdef},                    undef ],
+    # A single character is too short to be worth checking for
+    [ q{a\dX|b\wX},                          undef ],
+    [ q{(?i:ab)\dneedle|(?i:ss)\wneedle},    undef ],
+) {
+    my ($pattern, $literal, $offset) = @$case;
+    my ($plain, $trie);
+    { local ${^RE_TRIE_MAXBUF} = -1;    $plain = qr/$pattern/; }
+    { local ${^RE_TRIE_MAXBUF} = 65536; $trie  = qr/$pattern/; }
+    for my $mode (qw(plain trie)) {
+        my $opt = re::optimization($mode eq 'plain' ? $plain : $trie);
+        is($opt->{anchored}, $literal, "$mode $pattern fixed literal");
+        next unless defined $literal;
+        is($opt->{'anchored min offset'}, $offset, "$mode $pattern offset");
+        is($opt->{checking}, 'anchored', "$mode $pattern checks the literal");
+    }
+}
+{
+    # Reuse the substring buffer after caching the prefix's UTF-8 length.
+    my $opt = re::optimization(qr/\x{100}12345(?:a.\x{100}needle|b.\x{100}needle)/);
+    is($opt->{'anchored utf8'}, "\x{100}needle", "longer wide suffix wins");
+    is($opt->{'anchored min offset'}, 8, "wide prefix counted in characters");
+}
+for my $n (255, 256, 300, 600) {
+    # Literals too long for an EXACT node, and runs longer than the
+    # characters that study keeps track of for alternatives
+    my $tail = 'n' x $n;
+    my $opt = re::optimization(qr/a\d$tail|b\w$tail/);
+    my $want = $n < 510 ? $tail : 'n' x 510;
+    is($opt->{anchored}, $want, "$n character literal at the same offset");
+    is($opt->{'anchored min offset'}, 2, "$n character literal's offset");
+}
+
 done_testing();
 __END__
 (?:)	0	-	-	Tisall
@@ -246,8 +314,8 @@ a[bB]c	3	0+abc	-	Tanchored
 (?=abc)	0	0+abc	-	Tanchored,Tminlen=3,minlenret=0
 abc|abc	3	0+abc	-	isall
 abcd|abce	4	0+abc	-	-
-acde|bcde	4	1+cde	-	Tanchored,stclass=AHOCORASICK-EXACT
-acdef|bcdeg	5	1+cde	-	Tanchored,stclass=AHOCORASICK-EXACT
+acde|bcde	4	1+cde	-	stclass=AHOCORASICK-EXACT
+acdef|bcdeg	5	1+cde	-	stclass=AHOCORASICK-EXACT
 
 # same as above, floating
 .?abc	3	-	0:1+abc	-
@@ -262,8 +330,23 @@ acdef|bcdeg	5	1+cde	-	Tanchored,stclass=AHOCORASICK-EXACT
 .?(?=abc)	0	-	0:1+abc	Tfloating,Tminlen=3,minlenret=0
 .?(?:abc|abc)	3	-	0:1+abc	-
 .?(?:abcd|abce)	4	-	0:1+abc	-
-.?(?:acde|bcde)	4	-	1:2+cde	Tfloating
-.?(?:acdef|bcdeg)	5	-	1:2+cde	Tfloating
+.?(?:acde|bcde)	4	-	1:2+cde	-
+.?(?:acdef|bcdeg)	5	-	1:2+cde	-
+foo123bar|baz123quux	9	3+123	-	stclass=AHOCORASICK-EXACT	string at the same offset in every alternative
+foo123bar|baz12quux	9	3+12	-	stclass=AHOCORASICK-EXACT
+aXbYYc|dXeYYf	6	3+YY	-	stclass=AHOCORASICK-EXACT	the longest such string is used
+x\d(?:foXYbar|baXYqux)	9	4+XY	-	stclass=~^ANYOF
+\d+(?:foXYbar|baXYqux)	8	-	3+XY	skip,stclass=~^POSIXU
+fooXY\d|barXY\w	6	3+XY	-	stclass=AHOCORASICK-EXACT	jump trie
+pfoXYbar|pbaXYqux|pzzXYz	6	3+XY	-	stclass=~^ANYOF	after a common prefix
+foXYbarp|baXYquxp	8	2+XY	-	stclass=AHOCORASICK-EXACT	before a common suffix
+a\x{100}XY|\x{101}bXYz	4	u2+XY	-	stclass=AHOCORASICK-EXACT
+a\xe9XY|\xe9bXYz	4	2+XY	-	stclass=AHOCORASICK-EXACT
+abcdXYZ|xy|efgh	2	-	-	stclass=AHOCORASICK-EXACT	nothing at the same offset
+fooXY||barXY	0	-	-	-	empty alternative
+(?i:fooXY|barXY)	5	-	-	stclass=AHOCORASICK-EXACTFU
+(?:fooXY|barXY)+\d	6	3+XY	-	stclass=~^ANYOFM	inside a quantifier
+(?:abXY|cdXY)Z	5	2+XYZ	-	stclass=AHOCORASICK-EXACT	extended by what follows
 
 a(b){2,3}c	4	-abb	1+bbc
 a(b|bb)c	3	-ab	1-bc	Tfloating,Tfloating min offset

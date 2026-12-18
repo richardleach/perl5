@@ -15949,6 +15949,22 @@ S_invlist_trim(SV *invlist)
 # endif /* !defined(PERL_NO_INLINE_FUNCTIONS) */
 #endif /* defined(PERL_IN_REGCOMP_INVLIST_C) && !defined(PERL_EXT_RE_BUILD) */
 #if defined(PERL_IN_REGCOMP_STUDY_C)
+# define PERL_ARGS_ASSERT_FIXED_MAP_AND         \
+     STMT_START { assert(acc); assert(cur); } STMT_END
+
+# define PERL_ARGS_ASSERT_FIXED_MAP_NEW         \
+     STMT_START { Perl_assert_aTHX; PERL_UNUSED_CONTEXT_FOR_ARGS_ASSERT;  \
+    } STMT_END
+
+# define PERL_ARGS_ASSERT_FIXED_MAP_USE         \
+     STMT_START { Perl_assert_aTHX; assert(pRExC_state); assert(data);  \
+                  assert(minlenp); assert(map);                         \
+                  PERL_UNUSED_CONTEXT_FOR_ARGS_ASSERT;                  \
+    } STMT_END
+
+# define PERL_ARGS_ASSERT_FIXED_MAP_WRITE       \
+     STMT_START { assert(map); assert(s); assert(e); } STMT_END
+
 # define PERL_ARGS_ASSERT_GET_ANYOF_CP_LIST_FOR_SSC \
      STMT_START { Perl_assert_aTHX; assert(pRExC_state); assert(node);  \
                   PERL_UNUSED_CONTEXT_FOR_ARGS_ASSERT;                  \
@@ -16022,6 +16038,25 @@ S_invlist_trim(SV *invlist)
     } STMT_END
 
 # if defined(PERL_CORE) || defined(PERL_EXT)
+static void
+S_fixed_map_and(scan_fixed_map_t *acc, const scan_fixed_map_t *cur, const U32 from)
+        Perl_attribute_nonnull(1)
+        Perl_attribute_nonnull(2);
+static scan_fixed_map_t *
+S_fixed_map_new(pTHX_ const U32 n)
+        Perl_attribute_nonnull_aTHX;
+static void
+S_fixed_map_use(pTHX_ const RExC_state_t *pRExC_state, scan_data_t *data, SSize_t *minlenp, const scan_fixed_map_t *map, const int is_inf, const SSize_t width, const U32 depth)
+        Perl_attribute_nonnull_aTHX
+        Perl_attribute_nonnull(pTHX_1)
+        Perl_attribute_nonnull(pTHX_2)
+        Perl_attribute_nonnull(pTHX_3)
+        Perl_attribute_nonnull(pTHX_4);
+static void
+S_fixed_map_write(scan_fixed_map_t *map, SSize_t pos, const U8 *s, const U8 * const e, const bool utf8)
+        Perl_attribute_nonnull(1)
+        Perl_attribute_nonnull(3)
+        Perl_attribute_nonnull(4);
 static SV *
 S_get_ANYOF_cp_list_for_ssc(pTHX_ const RExC_state_t *pRExC_state, const regnode_charclass * const node)
         Perl_attribute_nonnull_aTHX
